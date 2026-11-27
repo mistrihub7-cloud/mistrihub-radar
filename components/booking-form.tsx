@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { cleanCategoryName } from "@/lib/category-display";
 import { categories, workers, type Worker } from "@/lib/data";
 import { createMockJob, getMockAccount, saveMockAccount } from "@/lib/mock-store";
@@ -38,6 +38,7 @@ export function BookingForm({ worker, initialService }: BookingFormProps) {
   const [photoPreview2, setPhotoPreview2] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
   const noticeName = loggedInAccount?.name || customerName.trim() || "User";
   const bookingNotice = `Dear ${noticeName}, professional ko hire karne se pehle price, work details aur timing achhe se discuss kar lein. Multiple service partners aapse contact kar sakte hain. Aapko jo trusted aur sahi lage, usi professional ko hire karein. MistriHub.In sirf nearby professionals se connect karwata hai. Final deal, price aur payment user aur service partner ke beech hoga.`;
 
@@ -48,7 +49,9 @@ export function BookingForm({ worker, initialService }: BookingFormProps) {
   }
 
   async function submitRequest() {
+    if (submitInFlight.current) return;
     const currentAccount = getMockAccount();
+    if (currentAccount?.role === "worker") return;
     const bookingName = currentAccount?.name || customerName.trim();
     const bookingPhone = currentAccount?.phone || customerPhone.trim();
 
@@ -66,6 +69,7 @@ export function BookingForm({ worker, initialService }: BookingFormProps) {
     }
 
     setError("");
+    submitInFlight.current = true;
     setSubmitting(true);
     try {
       const rawLatitude = localStorage.getItem(LOCATION_LAT_KEY);
@@ -73,17 +77,6 @@ export function BookingForm({ worker, initialService }: BookingFormProps) {
       const userLatitude = rawLatitude ? Number(rawLatitude) : undefined;
       const userLongitude = rawLongitude ? Number(rawLongitude) : undefined;
       localStorage.setItem("mistrihub.bookingContact", JSON.stringify({ name: bookingName, phone: bookingPhone }));
-      if (!currentAccount || currentAccount.role === "user") {
-        const account = {
-          id: currentAccount?.id || globalThis.crypto?.randomUUID?.() || `local-${Date.now()}`,
-          role: "user" as const,
-          name: bookingName,
-          phone: bookingPhone,
-          email: currentAccount?.email
-        };
-        saveMockAccount(account);
-        await saveProfileToSupabase(account);
-      }
       const input = {
         workerId: matchedWorker?.id || "",
         service,
@@ -105,10 +98,21 @@ export function BookingForm({ worker, initialService }: BookingFormProps) {
         return;
       }
       const job = supabaseJob || createMockJob(input);
+      if (!currentAccount) {
+        const account = {
+          id: globalThis.crypto?.randomUUID?.() || `local-${Date.now()}`,
+          role: "user" as const,
+          name: bookingName,
+          phone: bookingPhone
+        };
+        saveMockAccount(account);
+        void saveProfileToSupabase(account);
+      }
       router.push(`/jobs/${job.id}#live-feed`);
     } catch {
       setError("Request create nahi hua. Please dobara try karo.");
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   }

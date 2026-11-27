@@ -2,14 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cleanCategoryName } from "@/lib/category-display";
 import {
   getMockAccount,
   getWorkerDeclinedJobs,
   getWorkerRegistration,
   markWorkerDeclinedJob,
-  updateMockJob,
   type MockJobRequest,
   type WorkerRegistration
 } from "@/lib/mock-store";
@@ -22,7 +21,7 @@ type JobsListView = "user-records" | "worker-requests" | "worker-history";
 function isVisibleForWorker(job: MockJobRequest, profile: WorkerRegistration | null, declinedJobs: string[]) {
   if (!profile || declinedJobs.includes(job.id) || job.service !== profile.skill) return false;
   if (["Requested", "Need More Details"].includes(job.status)) return !job.workerId || job.workerId === profile.id;
-  return job.workerId === profile.id && ["Accepted", "Quote Sent", "Quote Accepted", "On The Way", "In Progress", "Completed"].includes(job.status);
+  return job.workerId === profile.id;
 }
 
 function filterJobsForView(jobs: MockJobRequest[], view: JobsListView) {
@@ -37,6 +36,7 @@ function displayStatus(status: MockJobRequest["status"]) {
   if (status === "Need More Details") return "Requested";
   if (status === "Quote Rejected") return "Declined";
   if (status === "Quote Sent") return "Accepted";
+  if (status === "On The Way") return "In Progress";
   return status;
 }
 
@@ -58,11 +58,16 @@ export function JobsListClient({ owner = "user", view = owner === "worker" ? "wo
   const [jobs, setJobs] = useState<MockJobRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [workerProfile, setWorkerProfile] = useState<WorkerRegistration | null>(null);
+  const [pendingJobId, setPendingJobId] = useState("");
+  const [actionError, setActionError] = useState("");
+  const actionInFlight = useRef(false);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadJobs() {
       setLoading(true);
       const nextJobs = await loadJobsFromSupabase(owner);
+      if (cancelled) return;
       if (owner === "worker") {
         const profile = getWorkerRegistration();
         const declinedJobs = getWorkerDeclinedJobs();
@@ -78,12 +83,8 @@ export function JobsListClient({ owner = "user", view = owner === "worker" ? "wo
     }
 
     loadJobs();
-    const onChange = () => loadJobs();
-    window.addEventListener("mistrihub-mock-change", onChange);
-    const timer = owner === "worker" ? undefined : window.setInterval(loadJobs, 5000);
     return () => {
-      window.removeEventListener("mistrihub-mock-change", onChange);
-      if (timer) window.clearInterval(timer);
+      cancelled = true;
     };
   }, [owner, view]);
 
@@ -128,25 +129,51 @@ export function JobsListClient({ owner = "user", view = owner === "worker" ? "wo
   }
 
   async function acceptJob(job: MockJobRequest) {
-    if (!workerProfile) return;
+    if (!workerProfile || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setPendingJobId(job.id);
+    setActionError("");
     const update = {
       status: "Accepted" as const,
       workerId: workerProfile.id,
       workerName: workerProfile.name,
       workerPhone: workerProfile.phone
     };
-    updateMockJob(job.id, update);
-    setJobs((currentJobs) => currentJobs.map((item) => (item.id === job.id ? { ...item, ...update } : item)));
-    const nextJob = await updateJobInSupabase(job.id, update);
-    if (nextJob?.status === "Accepted" && nextJob.workerId && nextJob.workerId !== workerProfile.id) {
-      markWorkerDeclinedJob(job.id);
+    try {
+      const nextJob = await updateJobInSupabase(job.id, update, job.status);
+      if (!nextJob) throw new Error("Booking status save failed");
+      if (nextJob.workerId && nextJob.workerId !== workerProfile.id) markWorkerDeclinedJob(job.id);
+      await refreshJobs();
+      router.push(`/jobs/${job.id}`);
+    } catch {
+      setActionError("Booking accept nahi hui. Dobara try karo.");
+    } finally {
+      actionInFlight.current = false;
+      setPendingJobId("");
     }
-    await refreshJobs();
-    router.push(`/jobs/${job.id}`);
+  }
+
+  async function cancelJob(job: MockJobRequest) {
+    if (actionInFlight.current || !window.confirm("Cancel this booking?")) return;
+    actionInFlight.current = true;
+    setPendingJobId(job.id);
+    setActionError("");
+    try {
+      const nextJob = await updateJobInSupabase(job.id, { status: "Cancelled" }, job.status);
+      if (!nextJob) throw new Error("Booking status save failed");
+      if (nextJob.status !== "Cancelled") setActionError("Booking status change ho gaya. Naya status check karo.");
+      setJobs((current) => current.map((item) => item.id === nextJob.id ? nextJob : item));
+    } catch {
+      setActionError("Booking cancel nahi hui. Dobara try karo.");
+    } finally {
+      actionInFlight.current = false;
+      setPendingJobId("");
+    }
   }
 
   return (
     <div className="space-y-4">
+      {actionError ? <p className="rounded-xl bg-red-50 p-3 text-sm font-bold text-red-600" role="alert">{actionError}</p> : null}
       {jobs.map((job) => (
         <div className="card p-4" key={job.id}>
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -174,7 +201,7 @@ export function JobsListClient({ owner = "user", view = owner === "worker" ? "wo
             </Link>
             {owner === "worker" && ["Requested", "Need More Details"].includes(job.status) ? (
               <>
-                <button className="btn-primary h-10 px-4 text-sm" disabled={!workerProfile} onClick={() => acceptJob(job)} type="button">
+                <button className="btn-primary h-10 px-4 text-sm" disabled={!workerProfile || pendingJobId === job.id} onClick={() => acceptJob(job)} type="button">
                   Accept Job
                 </button>
                 <Link className="btn-outline h-10 px-4 text-sm" href={`/jobs/${job.id}#job-chat`}>
@@ -185,12 +212,8 @@ export function JobsListClient({ owner = "user", view = owner === "worker" ? "wo
             {owner === "user" && ["Requested", "Need More Details"].includes(job.status) ? (
               <button
                 className="btn-outline h-10 border-red-500 px-4 text-sm text-red-600"
-                onClick={async () => {
-                  updateMockJob(job.id, { status: "Cancelled" });
-                  setJobs((currentJobs) => currentJobs.map((item) => (item.id === job.id ? { ...item, status: "Cancelled" } : item)));
-                  await updateJobInSupabase(job.id, { status: "Cancelled" });
-                  setJobs(filterJobsForView(await loadJobsFromSupabase(owner), view));
-                }}
+                disabled={pendingJobId === job.id}
+                onClick={() => cancelJob(job)}
                 type="button"
               >
                 Cancel

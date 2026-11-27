@@ -7,9 +7,7 @@ export const dynamic = "force-dynamic";
 type JobUpdatedPayload = {
   jobId?: string;
   status?: string;
-  customerPhone?: string;
-  workerId?: string;
-  service?: string;
+  actorRole?: "user" | "worker";
 };
 
 export async function POST(request: Request) {
@@ -19,32 +17,39 @@ export async function POST(request: Request) {
   }
   if (!supabaseServer) return NextResponse.json({ ok: false, error: "Supabase server config missing." }, { status: 500 });
 
-  const cleanCustomerPhone = normalizePhone(payload.customerPhone);
+  const { data: job } = await supabaseServer.from("job_requests")
+    .select("status,customer_phone,worker_id,service")
+    .eq("id", payload.jobId)
+    .maybeSingle();
+  if (!job || job.status !== payload.status) return NextResponse.json({ skipped: true });
+
+  const notifyWorker = job.status === "Quote Accepted" || (job.status === "Cancelled" && payload.actorRole === "user");
+  const cleanCustomerPhone = normalizePhone(job.customer_phone);
   let tokens: string[] = [];
 
-  if (cleanCustomerPhone) {
-    const { data } = await supabaseServer.from("push_tokens").select("token,phone,role").eq("role", "user").range(0, 999);
+  if (!notifyWorker && cleanCustomerPhone) {
+    const { data } = await supabaseServer.from("push_tokens").select("token,phone").eq("role", "user").ilike("phone", `%${cleanCustomerPhone}%`);
     tokens = ((data || []) as PushTokenRow[])
       .filter((row) => normalizePhone(row.phone) === cleanCustomerPhone)
       .map((row) => row.token);
   }
 
-  if (!tokens.length && payload.workerId) {
-    const { data } = await supabaseServer.from("push_tokens").select("token,worker_id,role").eq("role", "worker").eq("worker_id", payload.workerId).range(0, 999);
+  if (notifyWorker && job.worker_id) {
+    const { data } = await supabaseServer.from("push_tokens").select("token").eq("role", "worker").eq("worker_id", job.worker_id);
     tokens = ((data || []) as PushTokenRow[]).map((row) => row.token);
   }
 
   const result = await sendPushToTokens({
     tokens,
     title: "MistriHub.In job update",
-    body: `${payload.service || "Your job"} is now ${payload.status}.`,
+    body: job.status === "Quote Accepted" ? `${job.service || "Your job"} booking confirmed.` : `${job.service || "Your job"} is now ${job.status}.`,
     url: `/jobs/${payload.jobId}`,
     jobId: payload.jobId
   });
 
   await supabaseServer.from("notification_logs").insert({
     request_id: payload.jobId,
-    worker_id: payload.workerId || null,
+    worker_id: job.worker_id || null,
     phone: cleanCustomerPhone || null,
     channel: "web_push",
     status: result.sent > 0 ? "sent" : "failed",

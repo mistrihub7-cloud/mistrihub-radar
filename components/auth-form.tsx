@@ -64,12 +64,19 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       phone: normalizedIdentifier.phone,
       email: normalizedIdentifier.email
     };
-    const savedAccount = findSavedAccount(loginIdentity) || (await findUserAccountByLogin(loginIdentity));
-    const workerProfile = findSavedWorkerRegistration(loginIdentity) || (await findWorkerRegistrationByLogin(loginIdentity));
+    const localAccount = findSavedAccount(loginIdentity);
+    const [accountLookup, workerLookup] = await Promise.allSettled([
+      localAccount || findUserAccountByLogin(loginIdentity),
+      findSavedWorkerRegistration(loginIdentity) || findWorkerRegistrationByLogin(loginIdentity)
+    ]);
+    const savedAccount = accountLookup.status === "fulfilled" ? accountLookup.value : null;
+    const workerProfile = workerLookup.status === "fulfilled" ? workerLookup.value : null;
 
-    if (!isRegister && !savedAccount && !workerProfile) {
+    if (!savedAccount && !workerProfile && (!isRegister || accountLookup.status === "rejected")) {
       setLoading(false);
-      setMessage("Account registered nahi hai. Pehle signup karo, phir login karo.");
+      setMessage(accountLookup.status === "rejected"
+        ? "Abhi account check nahi ho saka. Thodi der mein dobara try karo."
+        : "Is email ya mobile number se koi account nahi mila.");
       return;
     }
 
@@ -77,7 +84,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     clearMistriHubSession();
     if (workerProfile) {
       saveWorkerRegistration(workerProfile);
-      await requestPushAfterLogin();
+      void requestPushAfterLogin();
       setLoading(false);
       router.push("/dashboard/worker");
       return;
@@ -92,8 +99,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       }
     } else {
       saveMockAccount(account);
+      if (localAccount?.role === "user") await saveProfileToSupabase(localAccount);
     }
-    await requestPushAfterLogin();
+    void requestPushAfterLogin();
     setLoading(false);
 
     router.push("/dashboard/user");

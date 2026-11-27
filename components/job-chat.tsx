@@ -26,9 +26,11 @@ export function JobChat({
   const [message, setMessage] = useState("");
   const [selectedWorkerId, setSelectedWorkerId] = useState("");
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const chatRef = useRef<HTMLDivElement | null>(null);
   const messagesListRef = useRef<HTMLDivElement | null>(null);
-  const pageScrolledToChatRef = useRef(false);
+  const sendInFlight = useRef(false);
+  const messageRevision = useRef(0);
   const account = typeof window !== "undefined" ? getMockAccount() : null;
   const workerProfile = typeof window !== "undefined" && account?.role === "worker" ? getWorkerRegistration() : null;
   const scopedWorkerId = account?.role === "worker" ? workerProfile?.id : undefined;
@@ -40,9 +42,19 @@ export function JobChat({
 
   useEffect(() => {
     let cancelled = false;
+    let loading = false;
     async function loadMessages() {
-      const nextMessages = await loadRequestMessages(jobId, scopedWorkerId);
-      if (!cancelled) setMessages(nextMessages);
+      if (loading) return;
+      loading = true;
+      const revision = messageRevision.current;
+      try {
+        const nextMessages = await loadRequestMessages(jobId, scopedWorkerId);
+        if (!cancelled && revision === messageRevision.current) setMessages(nextMessages);
+      } catch {
+        // Leave the current messages visible until the next successful poll.
+      } finally {
+        loading = false;
+      }
     }
 
     loadMessages();
@@ -54,11 +66,11 @@ export function JobChat({
   }, [jobId, scopedWorkerId]);
 
   useEffect(() => {
+    if (window.location.hash === "#job-chat") chatRef.current?.scrollIntoView({ block: "start" });
+  }, [jobId]);
+
+  useEffect(() => {
     if (!messages.length) return;
-    if (!pageScrolledToChatRef.current) {
-      pageScrolledToChatRef.current = true;
-      window.setTimeout(() => chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
-    }
     const scrollToLatestMessage = () => {
       messagesListRef.current?.scrollTo({
         behavior: "smooth",
@@ -73,25 +85,33 @@ export function JobChat({
 
   async function submitMessage() {
     const text = message.trim();
-    if (!text || sending) return;
+    if (!text || sendInFlight.current || !account || disabledReason) return;
     const senderRole = account?.role === "worker" ? "worker" : "user";
     const senderName = accountDisplayName(account);
-    if (disabledReason) return;
     const targetWorker = conversations.find((item) => item.id === selectedWorkerId);
     const targetWorkerId = account?.role === "worker" ? workerProfile?.id : targetWorker?.id || worker?.id;
     const targetWorkerName = account?.role === "worker" ? workerProfile?.name : targetWorker?.name || worker?.name;
+    sendInFlight.current = true;
     setSending(true);
-    setMessage("");
-    const nextMessage = await sendRequestMessage({
-      jobId,
-      workerId: targetWorkerId || undefined,
-      workerName: targetWorkerName || undefined,
-      senderRole,
-      senderName,
-      message: text
-    });
-    setMessages((currentMessages) => [...currentMessages, nextMessage]);
-    setSending(false);
+    setSendError("");
+    try {
+      const nextMessage = await sendRequestMessage({
+        jobId,
+        workerId: targetWorkerId || undefined,
+        workerName: targetWorkerName || undefined,
+        senderRole,
+        senderName,
+        message: text
+      });
+      messageRevision.current += 1;
+      setMessages((current) => current.some((item) => item.id === nextMessage.id) ? current : [...current, nextMessage]);
+      setMessage((current) => current.trim() === text ? "" : current);
+    } catch {
+      setSendError("Message send nahi hua. Dobara try karo.");
+    } finally {
+      sendInFlight.current = false;
+      setSending(false);
+    }
   }
 
   const conversations = useMemo(() => {
@@ -181,7 +201,7 @@ export function JobChat({
           disabled={Boolean(disabledReason)}
           onChange={(event) => setMessage(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") submitMessage();
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) submitMessage();
           }}
           placeholder={disabledReason || "Type message..."}
           value={message}
@@ -190,6 +210,7 @@ export function JobChat({
           {sending ? "..." : "Send"}
         </button>
       </div>
+      {sendError ? <p className="mt-2 text-sm font-bold text-red-600" role="alert">{sendError}</p> : null}
       {disabledReason ? <p className="mt-2 rounded-2xl bg-amber-50 p-3 text-xs font-black text-amber-800">{disabledReason}</p> : null}
     </div>
   );

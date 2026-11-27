@@ -72,14 +72,6 @@ type WorkerRow = {
   profile_photo?: string | null;
 };
 
-type ProfileRow = {
-  id: string;
-  full_name?: string | null;
-  phone?: string | null;
-  email?: string | null;
-  role?: MockAccount["role"] | null;
-};
-
 type RequestMessageRow = {
   id: string;
   job_id: string;
@@ -460,28 +452,23 @@ export async function loadAccountFromSupabase() {
 export async function saveProfileToSupabase(account: MockAccount) {
   const normalizedPhone = normalizeContact(account.phone).slice(-10);
   const normalizedEmail = normalizeEmail(account.email);
-  const existingAccount = await findUserAccountByLogin({ phone: normalizedPhone, email: normalizedEmail || undefined });
-  const profileId = existingAccount?.id || (isUuid(account.id) ? account.id : globalThis.crypto?.randomUUID?.() || account.id);
   const accountToSave: MockAccount = {
     ...account,
-    id: profileId,
     phone: normalizedPhone || account.phone.trim(),
     email: normalizedEmail || undefined
   };
 
-  saveMockAccount(accountToSave);
-  if (!hasSupabaseConfig || !supabase || !isUuid(accountToSave.id)) return { ok: true, fallback: true };
+  if (!hasSupabaseConfig || account.role === "worker") {
+    saveMockAccount(accountToSave);
+    return { ok: true, account: accountToSave };
+  }
 
   try {
-    const { error } = await supabase.from("profiles").upsert({
-      id: accountToSave.id,
-      full_name: accountToSave.name,
-      phone: accountToSave.phone,
-      email: accountToSave.email || null,
-      role: accountToSave.role
-    });
-
-    return { ok: !error, error: error?.message, account: accountToSave };
+    const remote = await requestUserAccount({ ...accountToSave, action: "save" });
+    if (!remote) return { ok: false, error: "Account save failed." };
+    const saved = { ...remote, profilePhoto: accountToSave.profilePhoto };
+    saveMockAccount(saved);
+    return { ok: true, account: saved };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "Profile save failed." };
   }
@@ -600,39 +587,24 @@ export async function findWorkerRegistrationByLogin(login: { phone?: string; ema
   }
 }
 
+async function requestUserAccount(payload: Pick<MockAccount, "phone" | "email"> & Partial<Pick<MockAccount, "id" | "name">> & { action: "lookup" | "save" }) {
+  const { action, id, name, phone, email } = payload;
+  const response = await fetch("/api/account", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    keepalive: action === "save",
+    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({ action, id, name, phone, email })
+  });
+  if (!response.ok) throw new Error("Account service temporarily unavailable.");
+  return (await response.json() as { account: MockAccount | null }).account;
+}
+
 export async function findUserAccountByLogin(login: { phone?: string; email?: string }) {
-  if (!hasSupabaseConfig || !supabase) return null;
-
-  const loginEmail = normalizeEmail(login.email);
-  const loginPhone = normalizeContact(login.phone).slice(-10);
-  if (!loginEmail && !loginPhone) return null;
-
-  try {
-    const result = await withTimeout(
-      supabase.from("profiles").select("id,full_name,phone,email,role").range(0, 999),
-      8000,
-      "Supabase user login lookup timeout."
-    );
-    const { data, error } = result as { data?: ProfileRow[] | null; error?: { message?: string } | null };
-    if (error || !data) return null;
-
-    const match = data.find((profile) => {
-      if (loginEmail && normalizeEmail(profile.email) === loginEmail) return true;
-      const profilePhone = normalizeContact(profile.phone).slice(-10);
-      return Boolean(loginPhone && profilePhone && loginPhone === profilePhone);
-    });
-    if (!match) return null;
-
-    return {
-      id: match.id,
-      role: match.role === "worker" ? "worker" : "user",
-      name: match.full_name || "User",
-      phone: match.phone || login.phone || "",
-      email: match.email || login.email
-    } satisfies MockAccount;
-  } catch {
-    return null;
-  }
+  const phone = normalizeContact(login.phone).slice(-10);
+  const email = normalizeEmail(login.email);
+  if (!hasSupabaseConfig || (!phone && !email)) return null;
+  return requestUserAccount({ action: "lookup", phone, email });
 }
 
 async function loadMatchingWorkersForJob(input: CreateJobInput) {
@@ -711,6 +683,7 @@ async function sendSmartBookingAlerts(jobId: string, input: CreateJobInput) {
   try {
     await fetch("/api/notifications/booking-alert", {
       method: "POST",
+      keepalive: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jobId,
@@ -734,13 +707,12 @@ async function sendFcmJobUpdated(job: MockJobRequest) {
   try {
     await fetch("/api/push/job-updated", {
       method: "POST",
+      keepalive: true,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         jobId: job.id,
         status: job.status,
-        customerPhone: job.customerPhone,
-        workerId: job.workerId,
-        service: job.service
+        actorRole: getMockAccount()?.role
       })
     });
   } catch {
@@ -748,21 +720,14 @@ async function sendFcmJobUpdated(job: MockJobRequest) {
   }
 }
 
-async function sendFcmChatMessage(input: Omit<MockRequestMessage, "id" | "createdAt">) {
+async function sendFcmChatMessage(messageId: string) {
   if (typeof window === "undefined") return;
-  const job = getMockJob(input.jobId) || (await loadJobFromSupabase(input.jobId));
   try {
     await fetch("/api/push/chat-message", {
       method: "POST",
+      keepalive: true,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jobId: input.jobId,
-        senderRole: input.senderRole,
-        workerId: input.workerId || job?.workerId || "",
-        customerPhone: job?.customerPhone || "",
-        senderName: input.senderName,
-        message: input.message
-      })
+      body: JSON.stringify({ messageId })
     });
   } catch {
     // Chat still saves even if push fails.
@@ -776,62 +741,52 @@ export async function createJobInSupabase(input: CreateJobInput) {
 
   try {
     const userId = await getSessionUserId();
-    const id = `MH${Date.now().toString().slice(-6)}`;
+    const id = `MH${Date.now()}`;
+    const request = {
+      id,
+      user_id: userId,
+      worker_id: input.workerId || null,
+      service: input.service,
+      problem_description: input.problem,
+      urgency: input.urgency,
+      preferred_date: input.preferredDate || null,
+      preferred_time: input.preferredTime || null,
+      area: input.area,
+      photo_url: input.photoPreview || null,
+      status: "Requested"
+    };
+    const contactAndLocation = {
+      customer_name: input.customerName || null,
+      customer_phone: input.customerPhone || null,
+      user_latitude: input.userLatitude ?? null,
+      user_longitude: input.userLongitude ?? null,
+      photo_url_2: input.photoPreview2 || null
+    };
 
-    const insertResult = await withTimeout(
+    let result = await withTimeout(
       supabase
         .from("job_requests")
-        .insert({
-          id,
-          user_id: userId,
-          worker_id: input.workerId || null,
-          service: input.service,
-          problem_description: input.problem,
-          urgency: input.urgency,
-          preferred_date: input.preferredDate || null,
-          preferred_time: input.preferredTime || null,
-          area: input.area,
-          photo_url: input.photoPreview || null,
-          status: "Requested"
-        })
-        .select(JOB_SELECT_BASE)
+        .insert({ ...request, ...contactAndLocation })
+        .select(`${JOB_SELECT_BASE},customer_name,customer_phone,user_latitude,user_longitude,photo_url_2`)
         .single(),
       8000,
       "Supabase job request save timeout."
     );
-    const { data, error } = insertResult as { data?: JobRequestRow | null; error?: { message?: string } | null };
-
-    if (error || !data) return null;
-
-    try {
-      await supabase
-        .from("job_requests")
-        .update({
-          customer_name: input.customerName || null,
-          customer_phone: input.customerPhone || null,
-          user_latitude: input.userLatitude ?? null,
-          user_longitude: input.userLongitude ?? null,
-          photo_url_2: input.photoPreview2 || null
-        })
-        .eq("id", id)
-        .throwOnError();
-    } catch {
-      // Older databases may not have the optional contact/location columns yet.
+    if (result.error?.code === "PGRST204" || result.error?.code === "42703") {
+      result = await withTimeout(
+        supabase.from("job_requests").insert(request).select(JOB_SELECT_BASE).single(),
+        8000,
+        "Supabase job request save timeout."
+      );
     }
+    if (result.error || !result.data) return null;
 
-    try {
-      await supabase
-        .from("job_status_history")
-        .insert({ job_id: id, status: "Requested", note: "Job request created" })
-        .throwOnError();
-    } catch {
-      // History is helpful, but the job request itself is the important record.
-    }
-    await Promise.allSettled([
-      withTimeout(sendSmartBookingAlerts(id, input), 8000, "Smart booking alert timeout.")
+    void Promise.allSettled([
+      supabase.from("job_status_history").insert({ job_id: id, status: "Requested", note: "Job request created" }),
+      sendSmartBookingAlerts(id, input)
     ]);
 
-    return { ...mapJob(data as JobRequestRow), photoPreview2: input.photoPreview2 || "" };
+    return mapJob({ ...contactAndLocation, ...result.data } as JobRequestRow);
   } catch {
     return null;
   }
@@ -912,10 +867,9 @@ export async function loadJobFromSupabase(jobId: string) {
   return attachCompletedDates([mappedJob], await loadCompletedDates([mappedJob.id]))[0];
 }
 
-export async function updateJobInSupabase(jobId: string, update: Partial<MockJobRequest>) {
+export async function updateJobInSupabase(jobId: string, update: Partial<MockJobRequest>, expectedStatus?: MockJobRequest["status"]) {
   const updateWithCompletedAt = update.status === "Completed" && !update.completedAt ? { ...update, completedAt: new Date().toISOString() } : update;
-  const localJob = updateMockJob(jobId, updateWithCompletedAt);
-  if (!hasSupabaseConfig || !supabase) return localJob;
+  if (!hasSupabaseConfig || !supabase) return updateMockJob(jobId, updateWithCompletedAt);
 
   const dbUpdate: Record<string, string | null> = {};
   if (update.status) dbUpdate.status = update.status;
@@ -931,21 +885,25 @@ export async function updateJobInSupabase(jobId: string, update: Partial<MockJob
       .update(dbUpdate)
       .eq("id", jobId);
 
-    if ((update.status === "Accepted" || update.status === "Quote Sent") && update.workerId) {
+    if (expectedStatus) {
+      query = query.eq("status", expectedStatus);
+    } else if ((update.status === "Accepted" || update.status === "Quote Sent") && update.workerId) {
       query = query.in("status", ["Requested", "Need More Details"]);
     }
 
     const { data, error } = await query
-      .select(JOB_SELECT)
+      .select(`${JOB_SELECT},workers(id,name,category,location,city,phone,whatsapp)`)
       .maybeSingle();
 
     if (!error && data && update.status) {
       await supabase.from("job_status_history").insert({ job_id: jobId, status: update.status, note: "Status updated" });
+      const worker = Array.isArray(data.workers) ? data.workers[0] : data.workers;
       const mappedJob = {
-        ...mapJob(data as JobRequestRow),
+        ...mapJob(data as JobRequestRow, worker as WorkerRow | null),
         completedAt: update.status === "Completed" ? updateWithCompletedAt.completedAt : undefined
       };
-      await sendFcmJobUpdated(mappedJob);
+      updateMockJob(jobId, mappedJob);
+      void sendFcmJobUpdated(mappedJob);
       return mappedJob;
     }
 
@@ -954,21 +912,25 @@ export async function updateJobInSupabase(jobId: string, update: Partial<MockJob
       if (update.status) fallbackUpdate.status = update.status;
       if (update.workerId !== undefined) fallbackUpdate.worker_id = update.workerId || null;
       let fallbackQuery = supabase.from("job_requests").update(fallbackUpdate).eq("id", jobId);
-      if ((update.status === "Accepted" || update.status === "Quote Sent") && update.workerId) {
+      if (expectedStatus) {
+        fallbackQuery = fallbackQuery.eq("status", expectedStatus);
+      } else if ((update.status === "Accepted" || update.status === "Quote Sent") && update.workerId) {
         fallbackQuery = fallbackQuery.in("status", ["Requested", "Need More Details"]);
       }
       const fallback = await fallbackQuery.select(JOB_SELECT_BASE).maybeSingle();
       if (!fallback.error && fallback.data && update.status) {
         await supabase.from("job_status_history").insert({ job_id: jobId, status: update.status, note: "Status updated" });
         const mappedJob = { ...mapJob(fallback.data as JobRequestRow), ...updateWithCompletedAt };
-        await sendFcmJobUpdated(mappedJob);
+        updateMockJob(jobId, mappedJob);
+        void sendFcmJobUpdated(mappedJob);
         return mappedJob;
       }
     }
 
-    if ((update.status === "Accepted" || update.status === "Quote Sent") && update.workerId && !data) {
+    if (!error && !data) {
       return loadJobFromSupabase(jobId);
     }
+    if (error) return null;
   }
 
   if (update.workerQuestion) {
@@ -978,7 +940,7 @@ export async function updateJobInSupabase(jobId: string, update: Partial<MockJob
     }
   }
 
-  return localJob;
+  return getMockJob(jobId);
 }
 
 export async function loadRequestMessages(jobId: string, workerId?: string) {
@@ -1003,8 +965,7 @@ export async function loadRequestMessages(jobId: string, workerId?: string) {
 }
 
 export async function sendRequestMessage(input: Omit<MockRequestMessage, "id" | "createdAt">) {
-  const localMessage = addMockRequestMessage(input);
-  if (!hasSupabaseConfig || !supabase) return localMessage;
+  if (!hasSupabaseConfig || !supabase) return addMockRequestMessage(input);
 
   const { data, error } = await supabase
     .from("request_messages")
@@ -1019,8 +980,8 @@ export async function sendRequestMessage(input: Omit<MockRequestMessage, "id" | 
     .select("id,job_id,worker_id,worker_name,sender_role,sender_name,message,created_at")
     .maybeSingle();
 
-  if (error || !data) return localMessage;
-  await sendFcmChatMessage(input);
+  if (error || !data) throw new Error(error?.message || "Chat message save failed.");
+  void sendFcmChatMessage(data.id);
   return mapRequestMessage(data as RequestMessageRow);
 }
 

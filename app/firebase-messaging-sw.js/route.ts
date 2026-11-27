@@ -45,6 +45,7 @@ self.addEventListener("push", (event) => {
   } catch {
     payload = { title: "MistriHub.In update", body: event.data?.text() || "New update received.", url: "/jobs" };
   }
+  if (payload.data?.chatReminder === "1") return;
   event.waitUntil(showMistriHubNotification(payload));
 });
 

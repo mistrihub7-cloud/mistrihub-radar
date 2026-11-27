@@ -28,6 +28,7 @@ export async function sendPushToTokens(input: {
   body: string;
   url?: string;
   jobId?: string;
+  chatReminder?: boolean;
 }) {
   const messaging = firebaseAdminMessaging();
   const tokens = Array.from(new Set(input.tokens.filter(Boolean)));
@@ -36,7 +37,7 @@ export async function sendPushToTokens(input: {
   try {
     const response = await messaging.sendEachForMulticast({
       tokens,
-      notification: {
+      notification: input.chatReminder ? undefined : {
         title: input.title,
         body: input.body
       },
@@ -45,7 +46,7 @@ export async function sendPushToTokens(input: {
           TTL: "3600",
           Urgency: "high"
         },
-        notification: {
+        notification: input.chatReminder ? undefined : {
           title: input.title,
           body: input.body,
           icon: "/icon.svg",
@@ -53,7 +54,7 @@ export async function sendPushToTokens(input: {
           tag: input.jobId || "mistrihub-update",
           requireInteraction: true
         },
-        fcmOptions: {
+        fcmOptions: input.chatReminder ? undefined : {
           link: absoluteSiteUrl(input.url)
         }
       },
@@ -62,7 +63,8 @@ export async function sendPushToTokens(input: {
         body: input.body,
         url: input.url || "/jobs",
         click_action: input.url || "/jobs",
-        jobId: input.jobId || ""
+        jobId: input.jobId || "",
+        ...(input.chatReminder ? { chatReminder: "1" } : {})
       }
     });
 

@@ -21,7 +21,7 @@ export function WorkerCard({ worker, compact = false }: { worker: Worker; compac
         ? "status-busy"
         : "status-offline";
   return (
-    <article className={`card flex flex-col p-4 transition hover:-translate-y-0.5 hover:shadow-card ${compact ? "" : "h-full"}`}>
+    <article className={`card relative flex flex-col p-4 transition hover:-translate-y-0.5 hover:shadow-card ${compact ? "" : "h-full"}`}>
       <div className="flex items-start gap-3">
         {worker.profilePhoto ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -36,7 +36,11 @@ export function WorkerCard({ worker, compact = false }: { worker: Worker; compac
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-start justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="break-words text-lg font-black leading-5 text-slate-950">{worker.name}</h3>
+              <h3 className="break-words text-lg font-black leading-5 text-slate-950">
+                <Link className="hover:text-brand-600 after:absolute after:inset-0 after:rounded-2xl after:content-['']" href={`/workers/${worker.id}`}>
+                  {worker.name}
+                </Link>
+              </h3>
               <p className="mt-1 text-sm font-black text-slate-700">{cleanCategoryName(worker.skill)}</p>
               {worker.city ? <p className="text-sm font-semibold text-slate-600">{worker.city}</p> : null}
             </div>
@@ -45,7 +49,7 @@ export function WorkerCard({ worker, compact = false }: { worker: Worker; compac
           <p className="mt-1 text-sm leading-5 text-slate-500">Serving your area</p>
           <div className="mt-3 flex flex-wrap gap-2 text-sm">
             {hasReviews ? (
-              <Link className="flex items-center justify-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-black text-amber-700" href={`/workers/${worker.id}#reviews`}>
+              <Link className="relative z-10 flex items-center justify-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-black text-amber-700" href={`/workers/${worker.id}#reviews`}>
                 <Icon className="h-4 w-4 fill-amber-400 text-amber-400" name="star" />
                 {worker.rating} ({worker.reviews})
               </Link>
@@ -73,7 +77,7 @@ export function WorkerCard({ worker, compact = false }: { worker: Worker; compac
               <b className="block text-slate-950">{formatExperience(worker.experience)}</b>Experience
             </span>
           </div>
-          <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className="relative z-10 mt-4 grid grid-cols-2 gap-2">
             <BookWorkerLink className="btn-primary h-10 text-sm" workerId={worker.id}>
               Send Request
             </BookWorkerLink>

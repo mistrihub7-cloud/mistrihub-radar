@@ -63,6 +63,10 @@ export function SignupForm({ defaultRole = "user" }: { defaultRole?: MockRole })
       setMessage("Name aur mobile number zaroori hai.");
       return;
     }
+    if (phone.replace(/\D/g, "").length < 10) {
+      setMessage("Valid 10 digit mobile number enter karo.");
+      return;
+    }
     if (role === "worker" && (!experience.trim() || !city.trim())) {
       setMessage("Service partner ke liye experience aur city zaroori hai.");
       return;
@@ -88,24 +92,19 @@ export function SignupForm({ defaultRole = "user" }: { defaultRole?: MockRole })
         return;
       }
 
-      const savedAccount = findSavedAccount(loginIdentity) || (await findUserAccountByLogin(loginIdentity));
-      if (savedAccount) {
-        clearMistriHubSession();
-        saveMockAccount(savedAccount);
-        setShowSuccess(true);
-        setSubmitting(false);
-        window.setTimeout(() => router.replace(savedAccount.role === "worker" ? "/dashboard/worker" : "/dashboard/user"), 700);
-        return;
-      }
-
-      const account: MockAccount = { id, role: "user", name, phone, email };
       try {
+        const localAccount = findSavedAccount(loginIdentity);
+        const remoteAccount = localAccount ? null : await findUserAccountByLogin(loginIdentity);
+        const account: MockAccount = localAccount || remoteAccount || { id, role: "user", name, phone, email };
         clearMistriHubSession();
-        saveMockAccount(account);
-        await saveProfileToSupabase(account);
-        setShowSuccess(true);
+        if (remoteAccount) {
+          saveMockAccount(remoteAccount);
+        } else {
+          const result = await saveProfileToSupabase(account);
+          if (!result.ok) throw new Error("User account save nahi hua. Dobara try karo.");
+        }
         setSubmitting(false);
-        window.setTimeout(() => router.replace("/dashboard/user?created=1"), 1000);
+        router.replace(localAccount || remoteAccount ? "/dashboard/user" : "/dashboard/user?created=1");
       } catch (error) {
         setMessage(error instanceof Error ? error.message : "User account save nahi hua.");
         setSubmitting(false);
