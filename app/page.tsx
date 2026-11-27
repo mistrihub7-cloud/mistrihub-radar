@@ -10,20 +10,21 @@ import { ProfessionalAvatar } from "@/components/professional-avatar";
 import { SectionTitle, ViewAllLink } from "@/components/section-title";
 import { LocalWorkerList } from "@/components/local-worker-list";
 import { cleanCategoryName } from "@/lib/category-display";
-import { loadWorkersFromSupabase } from "@/lib/supabase-flow";
+import { loadPublicWorkers } from "@/lib/public-workers";
 import { slugify } from "@/lib/seo-pages";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 60;
 
 function HeroWorker({ className = "h-auto w-full object-contain" }: { className?: string }) {
   return (
-    // Use a direct public image so the hero appears immediately after deploy/cache refresh.
     // eslint-disable-next-line @next/next/no-img-element
     <img
       alt="MistriHub.In trusted professional"
       className={className}
-      src="/hero-worker.png?v=3"
+      fetchPriority="high"
+      height={823}
+      src="/hero-worker-optimized.jpg"
+      width={980}
     />
   );
 }
@@ -73,7 +74,7 @@ function EmergencyBox() {
   );
 }
 
-function NearbyWorkersPanel({ workers }: { workers: Awaited<ReturnType<typeof loadWorkersFromSupabase>> }) {
+function NearbyWorkersPanel({ workers }: { workers: Awaited<ReturnType<typeof loadPublicWorkers>> }) {
   return (
     <aside className="hidden space-y-4 xl:block">
       <div className="card p-5">
@@ -90,7 +91,7 @@ function NearbyWorkersPanel({ workers }: { workers: Awaited<ReturnType<typeof lo
   );
 }
 
-function TrustStatsSection({ workers }: { workers: Awaited<ReturnType<typeof loadWorkersFromSupabase>> }) {
+function TrustStatsSection({ workers }: { workers: Awaited<ReturnType<typeof loadPublicWorkers>> }) {
   return (
     <section className="container-page mt-5 grid gap-5 md:grid-cols-[1fr_0.85fr]">
       <div className="card grid gap-5 p-5 md:grid-cols-[1fr_150px] md:items-center">
@@ -167,7 +168,7 @@ function StructuredData() {
 }
 
 export default async function HomePage() {
-  const workers = await loadWorkersFromSupabase();
+  const workers = await loadPublicWorkers();
   const topWorkers = workers.filter((worker) => worker.trust >= 92).slice(0, 4);
 
   return (

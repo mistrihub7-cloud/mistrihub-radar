@@ -14,7 +14,9 @@ export default function LoginPage() {
               <img
                 alt="Welcome to MistriHub.In"
                 className="block h-auto w-full"
-                src="/login-workers.png?v=3"
+                height={689}
+                src="/login-workers-optimized.jpg"
+                width={768}
               />
             </div>
           </div>

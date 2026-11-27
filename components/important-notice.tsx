@@ -12,12 +12,13 @@ export function ImportantNotice({ message }: { message: string }) {
         className={
           expanded
             ? "mt-1"
-            : "mt-1 overflow-hidden [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:3] md:[-webkit-line-clamp:2]"
+            : "mt-1 line-clamp-2"
         }
       >
         {message}
       </p>
       <button
+        aria-expanded={expanded}
         className="mt-2 text-xs font-black text-amber-700 underline underline-offset-4"
         onClick={() => setExpanded((current) => !current)}
         type="button"

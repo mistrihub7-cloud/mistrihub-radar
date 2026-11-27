@@ -7,7 +7,12 @@ export function PwaRegister() {
     if (!("serviceWorker" in navigator)) return;
 
     let refreshing = false;
+    let hasController = Boolean(navigator.serviceWorker.controller);
     const onControllerChange = () => {
+      if (!hasController) {
+        hasController = true;
+        return;
+      }
       if (refreshing) return;
       refreshing = true;
       window.location.reload();
@@ -49,7 +54,6 @@ export function PwaRegister() {
       registerWorker()
         .then((cleanup) => {
           cleanupRegistration = cleanup;
-          navigator.serviceWorker.controller?.postMessage({ type: "CLEAR_OLD_CACHES" });
         })
         .catch(() => undefined);
     };

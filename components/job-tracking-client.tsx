@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { markJobAlertsRead } from "@/lib/alert-state";
 import { cleanCategoryName } from "@/lib/category-display";
 import { getMockAccount, getWorkerRegistration, type MockJobRequest } from "@/lib/mock-store";
-import { loadJobDispatchEvents, loadJobFromSupabase, updateJobInSupabase, type JobDispatchEvent } from "@/lib/supabase-flow";
+import { getRecentlyCreatedJob, loadJobDispatchEvents, loadJobFromSupabase, updateJobInSupabase, type JobDispatchEvent } from "@/lib/supabase-flow";
 import { ContactActions } from "./contact-actions";
 import { JobChat } from "./job-chat";
 import { JobReviewForm } from "./job-review-form";
@@ -249,7 +249,9 @@ export function JobTrackingClient({ jobId }: { jobId: string }) {
     let isTerminal = false;
     const workerMode = getMockAccount()?.role === "worker";
     setIsWorkerMode(workerMode);
-    setLoading(true);
+    const savedJob = workerMode ? null : getRecentlyCreatedJob(jobId);
+    if (savedJob) setJob(savedJob);
+    setLoading(!savedJob);
 
     async function loadJob(initial = false) {
       if (inFlight || isTerminal || statusRequest.current) return;
@@ -258,7 +260,7 @@ export function JobTrackingClient({ jobId }: { jobId: string }) {
       try {
         const nextJob = await loadJobFromSupabase(jobId);
         if (cancelled || revision !== jobRevision.current) return;
-        setJob(nextJob);
+        if (nextJob || !savedJob) setJob(nextJob);
         if (initial && nextJob) markJobAlertsRead(getMockAccount(), [nextJob], getWorkerRegistration());
         isTerminal = Boolean(nextJob && terminalStatuses.includes(nextJob.status));
         if (nextJob && !workerMode && !isTerminal) {

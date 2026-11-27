@@ -6,7 +6,7 @@ import { NearbyWorkerList } from "@/components/nearby-worker-list";
 import { Icon } from "@/components/simple-icons";
 import { cleanCategoryName, professionalCategoryName } from "@/lib/category-display";
 import { cityBySlug, seoCities, seoServices, serviceBySlug, serviceSearchTitle, siteUrl } from "@/lib/seo-pages";
-import { loadWorkersFromSupabase } from "@/lib/supabase-flow";
+import { loadPublicWorkers } from "@/lib/public-workers";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -71,7 +71,7 @@ export default async function CityServiceLandingPage({ params }: { params: { ser
   if (!service || !city) notFound();
   const serviceLabel = cleanCategoryName(service.name);
 
-  const workers = (await loadWorkersFromSupabase()).filter((worker) => {
+  const workers = (await loadPublicWorkers()).filter((worker) => {
     const workerCity = worker.city.toLowerCase();
     return serviceKey(worker.skill) === serviceKey(service.name) && workerCity.includes(city.name.toLowerCase());
   });

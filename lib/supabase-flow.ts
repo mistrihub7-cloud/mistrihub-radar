@@ -107,11 +107,19 @@ export type JobDispatchEvent = {
 };
 
 type CreateJobInput = Omit<MockJobRequest, "id" | "createdAt" | "status" | "workerName">;
+let recentlyCreatedJob: { job: MockJobRequest; expiresAt: number } | undefined;
+
+export function getRecentlyCreatedJob(jobId: string) {
+  if (recentlyCreatedJob && Date.now() >= recentlyCreatedJob.expiresAt) recentlyCreatedJob = undefined;
+  return recentlyCreatedJob?.job.id === jobId ? recentlyCreatedJob.job : null;
+}
 
 const JOB_SELECT =
   "id,user_id,worker_id,service,problem_description,urgency,preferred_date,preferred_time,area,photo_url,photo_url_2,status,created_at,customer_name,customer_phone,user_latitude,user_longitude,worker_question,quote_amount,quote_note,quote_eta";
 const JOB_SELECT_BASE =
   "id,user_id,worker_id,service,problem_description,urgency,preferred_date,preferred_time,area,photo_url,status,created_at";
+const JOB_LIST_SELECT =
+  "id,user_id,worker_id,service,problem_description,urgency,preferred_date,preferred_time,area,status,created_at";
 const LOCAL_REVIEWS_KEY = "mistrihub.workerReviews";
 
 function findWorker(workerId?: string | null) {
@@ -766,33 +774,34 @@ export async function createJobInSupabase(input: CreateJobInput) {
     let result = await withTimeout(
       supabase
         .from("job_requests")
-        .insert({ ...request, ...contactAndLocation })
-        .select(`${JOB_SELECT_BASE},customer_name,customer_phone,user_latitude,user_longitude,photo_url_2`)
-        .single(),
+        .insert({ ...request, ...contactAndLocation }),
       8000,
       "Supabase job request save timeout."
     );
     if (result.error?.code === "PGRST204" || result.error?.code === "42703") {
       result = await withTimeout(
-        supabase.from("job_requests").insert(request).select(JOB_SELECT_BASE).single(),
+        supabase.from("job_requests").insert(request),
         8000,
         "Supabase job request save timeout."
       );
     }
-    if (result.error || !result.data) return null;
+    if (result.error) return null;
+
+    const job = mapJob({ ...request, ...contactAndLocation, status: "Requested", created_at: new Date().toISOString() });
+    if (typeof window !== "undefined") recentlyCreatedJob = { job, expiresAt: Date.now() + 30_000 };
 
     void Promise.allSettled([
       supabase.from("job_status_history").insert({ job_id: id, status: "Requested", note: "Job request created" }),
       sendSmartBookingAlerts(id, input)
     ]);
 
-    return mapJob({ ...contactAndLocation, ...result.data } as JobRequestRow);
+    return job;
   } catch {
     return null;
   }
 }
 
-export async function loadJobsFromSupabase(owner: "user" | "worker" = "user") {
+export async function loadJobsFromSupabase(owner: "user" | "worker" = "user", includeCompletedDates = true) {
   if (!hasSupabaseConfig || !supabase) {
     const localJobs = getMockJobs();
     return owner === "user" ? localJobs.filter((job) => mockJobBelongsToAccount(job, getMockAccount())) : localJobs;
@@ -801,7 +810,7 @@ export async function loadJobsFromSupabase(owner: "user" | "worker" = "user") {
   const userId = await getSessionUserId();
   let query = supabase
     .from("job_requests")
-    .select(`${JOB_SELECT},workers(id,name,category,location,city,phone,whatsapp)`)
+    .select(`${JOB_LIST_SELECT},customer_name,customer_phone,workers(id,name)`)
     .order("created_at", { ascending: false });
 
   if (userId && owner === "user") {
@@ -819,7 +828,7 @@ export async function loadJobsFromSupabase(owner: "user" | "worker" = "user") {
   if (error) {
     let fallbackQuery = supabase
       .from("job_requests")
-      .select(`${JOB_SELECT_BASE},workers(id,name,category,location,city,phone,whatsapp)`)
+      .select(`${JOB_LIST_SELECT},workers(id,name)`)
       .order("created_at", { ascending: false });
     if (userId && owner === "user") fallbackQuery = fallbackQuery.eq("user_id", userId);
     if (userId && owner === "worker") {
@@ -839,7 +848,9 @@ export async function loadJobsFromSupabase(owner: "user" | "worker" = "user") {
     const workerRow = Array.isArray(row.workers) ? row.workers[0] : row.workers;
     return mapJob(row as JobRequestRow, workerRow as WorkerRow | null);
   });
-  return attachCompletedDates(mappedJobs, await loadCompletedDates(mappedJobs.map((job) => job.id)));
+  if (!includeCompletedDates) return mappedJobs;
+  const completedIds = mappedJobs.filter((job) => job.status === "Completed").map((job) => job.id);
+  return attachCompletedDates(mappedJobs, await loadCompletedDates(completedIds));
 }
 
 export async function loadJobFromSupabase(jobId: string) {
@@ -851,7 +862,7 @@ export async function loadJobFromSupabase(jobId: string) {
     .eq("id", jobId)
     .maybeSingle();
 
-  if (error || !data) {
+  if (error) {
     const fallback = await supabase
       .from("job_requests")
       .select(`${JOB_SELECT_BASE},workers(id,name,category,location,city,phone,whatsapp)`)
@@ -860,11 +871,16 @@ export async function loadJobFromSupabase(jobId: string) {
     if (fallback.error || !fallback.data) return getMockJob(jobId);
     const workerRow = Array.isArray(fallback.data.workers) ? fallback.data.workers[0] : fallback.data.workers;
     const mappedJob = mapJob(fallback.data as JobRequestRow, workerRow as WorkerRow | null);
-    return attachCompletedDates([mappedJob], await loadCompletedDates([mappedJob.id]))[0];
+    return mappedJob.status === "Completed"
+      ? attachCompletedDates([mappedJob], await loadCompletedDates([mappedJob.id]))[0]
+      : mappedJob;
   }
+  if (!data) return getMockJob(jobId);
   const workerRow = Array.isArray(data.workers) ? data.workers[0] : data.workers;
   const mappedJob = mapJob(data as JobRequestRow, workerRow as WorkerRow | null);
-  return attachCompletedDates([mappedJob], await loadCompletedDates([mappedJob.id]))[0];
+  return mappedJob.status === "Completed"
+    ? attachCompletedDates([mappedJob], await loadCompletedDates([mappedJob.id]))[0]
+    : mappedJob;
 }
 
 export async function updateJobInSupabase(jobId: string, update: Partial<MockJobRequest>, expectedStatus?: MockJobRequest["status"]) {
@@ -1097,12 +1113,13 @@ export async function saveWorkerSettingsToSupabase(settings: { availability: str
   return { ok: !error && Boolean(data), error: error?.message || (!data ? "Worker row not found." : undefined) };
 }
 
-async function loadReviewStatsByWorker() {
+async function loadReviewStatsByWorker(workerId?: string) {
   const stats = new Map<string, { rating: number; reviews: number }>();
   if (!supabase) return stats;
 
   try {
-    const { data, error } = await supabase.from("worker_reviews").select("worker_id,rating").range(0, 999);
+    const query = supabase.from("worker_reviews").select("worker_id,rating");
+    const { data, error } = await (workerId ? query.eq("worker_id", workerId) : query).range(0, 999);
     if (error || !data) return stats;
 
     (data as Array<{ worker_id?: string | null; rating?: number | null }>).forEach((review) => {
@@ -1124,15 +1141,15 @@ async function loadReviewStatsByWorker() {
   return stats;
 }
 
-async function loadCompletedJobCountsByWorker() {
+async function loadCompletedJobCountsByWorker(workerId?: string) {
   if (!supabase) return new Map<string, number>();
 
   try {
-    const { data, error } = await supabase
+    const query = supabase
       .from("job_requests")
-      .select("worker_id,status")
-      .eq("status", "Completed")
-      .range(0, 999);
+      .select("worker_id")
+      .eq("status", "Completed");
+    const { data, error } = await (workerId ? query.eq("worker_id", workerId) : query).range(0, 999);
     if (error || !data) return new Map<string, number>();
 
     return (data as Array<{ worker_id?: string | null; status?: string | null }>).reduce((counts, job) => {
@@ -1147,75 +1164,72 @@ async function loadCompletedJobCountsByWorker() {
 export async function loadWorkersFromSupabase() {
   if (!hasSupabaseConfig || !supabase) return workers;
 
-  try {
-    const result = await withTimeout(
+  const [result, completedJobCounts, reviewStats] = await Promise.all([
+    withTimeout(
       supabase.from("workers").select("*").order("created_at", { ascending: false }).range(0, 999),
       8000,
       "Supabase workers load timeout."
-    );
-    const { data, error } = result as { data?: WorkerRow[] | null; error?: { message?: string } | null };
-    if (error || !data) return workers;
-    const completedJobCounts = await loadCompletedJobCountsByWorker();
-    const reviewStats = await loadReviewStatsByWorker();
+    ),
+    withTimeout(loadCompletedJobCountsByWorker(), 4000, "Completed job count timeout.").catch(() => new Map<string, number>()),
+    withTimeout(loadReviewStatsByWorker(), 4000, "Review stats timeout.").catch(() => new Map<string, { rating: number; reviews: number }>())
+  ]);
+  if (result.error || !result.data) throw new Error("Professional directory unavailable.");
+  const data = result.data as WorkerRow[];
 
-    const seenWorkerEmails = new Set<string>();
-    const seenWorkerPhones = new Set<string>();
-    const seenWorkerIds = new Set<string>();
-    return [...data]
-      .sort((a, b) => {
-        const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
-        const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
-        return bTime - aTime;
-      })
-      .filter((row) => {
-        const email = normalizeEmail(row.email);
-        const phone = normalizeContact(row.phone || row.whatsapp).slice(-10);
-        if ((email && seenWorkerEmails.has(email)) || (phone && seenWorkerPhones.has(phone))) return false;
-        if (!email && !phone && seenWorkerIds.has(row.id)) return false;
-        if (email) seenWorkerEmails.add(email);
-        if (phone) seenWorkerPhones.add(phone);
-        if (!email && !phone) seenWorkerIds.add(row.id);
-        return true;
-      })
-      .map((row) =>
-        {
-          const stats = reviewStats.get(row.id);
-          return mapWorker({
-          ...row,
-            rating: stats?.rating ?? row.rating,
-            review_count: stats?.reviews ?? row.review_count,
-            jobs_completed: Math.max(Number(row.jobs_completed ?? row.jobs ?? 0), completedJobCounts.get(row.id) || 0)
-          });
-        }
-      );
-  } catch {
-    return workers;
-  }
+  const seenWorkerEmails = new Set<string>();
+  const seenWorkerPhones = new Set<string>();
+  const seenWorkerIds = new Set<string>();
+  return [...data]
+    .sort((a, b) => {
+      const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return bTime - aTime;
+    })
+    .filter((row) => {
+      const email = normalizeEmail(row.email);
+      const phone = normalizeContact(row.phone || row.whatsapp).slice(-10);
+      if ((email && seenWorkerEmails.has(email)) || (phone && seenWorkerPhones.has(phone))) return false;
+      if (!email && !phone && seenWorkerIds.has(row.id)) return false;
+      if (email) seenWorkerEmails.add(email);
+      if (phone) seenWorkerPhones.add(phone);
+      if (!email && !phone) seenWorkerIds.add(row.id);
+      return true;
+    })
+    .map((row) => {
+      const stats = reviewStats.get(row.id);
+      return mapWorker({
+        ...row,
+        rating: stats?.rating ?? row.rating,
+        review_count: stats?.reviews ?? row.review_count,
+        jobs_completed: Math.max(Number(row.jobs_completed ?? row.jobs ?? 0), completedJobCounts.get(row.id) || 0)
+      });
+    });
 }
 
-export async function loadWorkerFromSupabase(workerId: string) {
+export async function loadWorkerFromSupabase(workerId: string, includeStats = true) {
   if (!hasSupabaseConfig || !supabase) return workers.find((worker) => worker.id === workerId) || null;
 
   try {
-    const result = await withTimeout(
+    const workerRequest = withTimeout(
       supabase.from("workers").select("*").eq("id", workerId).maybeSingle(),
       8000,
       "Supabase worker profile load timeout."
     );
-    const { data, error } = result as { data?: WorkerRow | null; error?: { message?: string } | null };
+    const [result, completedJobCounts, reviewStats] = await Promise.all([
+      workerRequest,
+      includeStats ? withTimeout(loadCompletedJobCountsByWorker(workerId), 4000, "Completed job count timeout.").catch(() => undefined) : undefined,
+      includeStats ? withTimeout(loadReviewStatsByWorker(workerId), 4000, "Review stats timeout.").catch(() => undefined) : undefined
+    ]);
+    const { data, error } = result;
     if (error || !data) return workers.find((worker) => worker.id === workerId) || null;
 
-    const [completedJobCounts, reviewStats] = await Promise.all([
-      withTimeout(loadCompletedJobCountsByWorker(), 4000, "Completed job count timeout.").catch(() => new Map<string, number>()),
-      withTimeout(loadReviewStatsByWorker(), 4000, "Review stats timeout.").catch(() => new Map<string, { rating: number; reviews: number }>())
-    ]);
     const row = data as WorkerRow;
-    const stats = reviewStats.get(row.id);
+    const stats = reviewStats?.get(row.id);
     return mapWorker({
       ...row,
       rating: stats?.rating ?? row.rating,
       review_count: stats?.reviews ?? row.review_count,
-      jobs_completed: Math.max(Number(row.jobs_completed ?? row.jobs ?? 0), completedJobCounts.get(row.id) || 0)
+      jobs_completed: Math.max(Number(row.jobs_completed ?? row.jobs ?? 0), completedJobCounts?.get(row.id) || 0)
     });
   } catch {
     return workers.find((worker) => worker.id === workerId) || null;

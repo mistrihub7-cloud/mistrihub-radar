@@ -1,13 +1,13 @@
 import { notFound } from "next/navigation";
 import { BookingForm } from "@/components/booking-form";
 import { MobileTopbar } from "@/components/mobile-topbar";
-import { loadWorkerFromSupabase } from "@/lib/supabase-flow";
+import { loadPublicWorker } from "@/lib/public-workers";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function WorkerBookingPage({ params }: { params: { workerId: string } }) {
-  const worker = await loadWorkerFromSupabase(params.workerId);
+  const worker = await loadPublicWorker(params.workerId, false);
   if (!worker) notFound();
 
   return (

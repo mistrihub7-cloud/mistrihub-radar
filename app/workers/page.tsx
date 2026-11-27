@@ -3,7 +3,7 @@ import { LocalWorkerList } from "@/components/local-worker-list";
 import { MobileTopbar } from "@/components/mobile-topbar";
 import { NearbyWorkerList } from "@/components/nearby-worker-list";
 import { professionalCategoryName } from "@/lib/category-display";
-import { loadWorkersFromSupabase } from "@/lib/supabase-flow";
+import { loadPublicWorkers } from "@/lib/public-workers";
 
 const tabs = ["All", "Available Today", "Busy", "Not Available"];
 
@@ -14,11 +14,10 @@ function serviceKey(value?: string) {
     .replace(/^-|-$/g, "");
 }
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 60;
 
 export default async function WorkersPage({ searchParams }: { searchParams?: { status?: string; service?: string } }) {
-  const workers = await loadWorkersFromSupabase();
+  const workers = await loadPublicWorkers();
   const selectedStatus = searchParams?.status || "All";
   const selectedService = searchParams?.service || "";
   const matchingWorkers = workers

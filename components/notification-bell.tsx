@@ -49,7 +49,7 @@ export function NotificationBell({ className = "grid h-10 w-10 place-items-cente
     const seenKey = activeAccount.role === "worker" ? `mistrihub.workerSeenJobs.${profile?.id || activeAccount.id}` : `mistrihub.userSeenJobs.${activeAccount.id}`;
 
     async function loadAlerts(notify: boolean) {
-      const jobs = await loadJobsFromSupabase(activeAccount.role === "worker" ? "worker" : "user");
+      const jobs = await loadJobsFromSupabase(activeAccount.role === "worker" ? "worker" : "user", false);
       if (cancelled) return;
       const alerts = alertJobsFor(activeAccount, jobs, profile);
       const unreadAlerts = unreadJobAlerts(activeAccount, alerts, profile);

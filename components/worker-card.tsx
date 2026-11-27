@@ -28,6 +28,8 @@ export function WorkerCard({ worker, compact = false }: { worker: Worker; compac
           <img
             alt={worker.name}
             className="h-20 w-20 shrink-0 rounded-2xl border border-slate-200 object-cover object-top shadow-sm ring-4 ring-blue-50"
+            decoding="async"
+            loading="lazy"
             src={worker.profilePhoto}
           />
         ) : (

@@ -9,7 +9,8 @@ import { ShareProfileButton } from "@/components/share-profile-button";
 import { Icon } from "@/components/simple-icons";
 import { WorkerDistance } from "@/components/worker-distance";
 import { cleanCategoryName } from "@/lib/category-display";
-import { loadWorkerFromSupabase, loadWorkerReviews } from "@/lib/supabase-flow";
+import { loadPublicWorker } from "@/lib/public-workers";
+import { loadWorkerReviews } from "@/lib/supabase-flow";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -21,9 +22,11 @@ function formatExperience(value?: string) {
 }
 
 export default async function WorkerProfilePage({ params }: { params: { id: string } }) {
-  const worker = await loadWorkerFromSupabase(params.id);
+  const [worker, reviews] = await Promise.all([
+    loadPublicWorker(params.id),
+    loadWorkerReviews(params.id)
+  ]);
   if (!worker) notFound();
-  const reviews = await loadWorkerReviews(worker.id);
   const skillLabel = cleanCategoryName(worker.skill);
   const hasReviews = worker.reviews > 0 && Number(worker.rating) > 0;
   const statusClass =

@@ -68,14 +68,11 @@ self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
-  if (event.data?.type === "CLEAR_OLD_CACHES") {
-    event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))));
-  }
 });
 
-async function networkFirst(request, fallbackPath) {
+async function networkFirst(request, fallbackPath, noStore = false) {
   try {
-    const response = await fetch(new Request(request, { cache: "no-store" }));
+    const response = await fetch(noStore ? new Request(request, { cache: "no-store" }) : request);
     return response;
   } catch {
     return caches.match(fallbackPath || request).then((cached) => cached || Response.error());
@@ -100,12 +97,13 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (event.request.mode === "navigate") {
-    event.respondWith(networkFirst(event.request, "/offline"));
+    const isPublic = url.pathname === "/" || url.pathname === "/workers" || url.pathname.startsWith("/services/") || url.pathname.startsWith("/workers/");
+    event.respondWith(networkFirst(event.request, "/offline", !isPublic));
     return;
   }
 
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin") || url.pathname.startsWith("/jobs")) {
-    event.respondWith(networkFirst(event.request));
+    event.respondWith(networkFirst(event.request, undefined, true));
     return;
   }
 
